@@ -1,0 +1,5 @@
+# Les scripts executes sur les RPi doivent garder des fins de ligne Unix
+*.sh text eol=lf
+*.c  text eol=lf
+Makefile text eol=lf
+*.bat text eol=crlf

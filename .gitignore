@@ -1,0 +1,25 @@
+# Fichiers temporaires LaTeX
+rapport/build/
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+
+# Python
+__pycache__/
+*.pyc
+
+# Binaires compiles (se recompilent avec make sur le RPi)
+*.o
+code/dragino_lora_app
+code/regdump
+
+# Windows / OneDrive
+desktop.ini
+Thumbs.db
+
+# Capture de l enonce (contient le mot de passe Wi-Fi du labo)
+screen/Capture d*cran 2026-11-26 090010.png

@@ -1,0 +1,664 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usetikzlibrary{decorations.pathreplacing,arrows.meta}
+
+\graphicspath{{figures/}}
+\sisetup{locale=FR}
+
+% Style des blocs de code / commandes
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{gray!10},
+  frame=single,
+  breaklines=true,
+  columns=fullflexible,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!45!black},
+  stringstyle=\color{red!60!black},
+  showstringspaces=false,
+  extendedchars=true,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {ë}{{\"e}}1 {à}{{\`a}}1 {â}{{\^a}}1
+           {î}{{\^i}}1 {ï}{{\"i}}1 {ô}{{\^o}}1 {ù}{{\`u}}1 {û}{{\^u}}1 {ç}{{\c c}}1
+           {É}{{\'E}}1 {È}{{\`E}}1 {À}{{\`A}}1 {Ç}{{\c C}}1 {°}{{\textdegree}}1
+           {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {’}{{'}}1
+}
+
+\title{Émission / réception LoRa point à point\\
+\large Raspberry Pi + shield Dragino LoRa v1.4 (sans LoRaWAN)}
+\author{Youssef \textsc{Lourich} \and Amine \textsc{El Jazzar}}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+% TODO : objectif du TP, rappel rapide de ce qu'est LoRa (couche physique)
+% et la différence avec LoRaWAN (protocole réseau au-dessus de LoRa).
+
+%=====================================================================
+\section{Matériel et logiciels utilisés}
+%=====================================================================
+\begin{itemize}
+  \item 2 $\times$ Raspberry Pi 3 Model A+ (SoC BCM2837B0, ARM Cortex-A53 64 bits, 512~Mo de RAM)
+  \item 2 $\times$ shield Dragino LoRa v1.4 (puce Semtech SX1276/SX1272 -- à confirmer à l'exécution)
+  \item Raspberry Pi OS 64 bits basé sur Debian 13 \og trixie\fg{}, noyau Linux 6.18 (\texttt{aarch64})
+  \item Bibliothèque WiringPi 3.10 (accès GPIO et SPI)
+  \item Projet \texttt{dragino\_rpi-lora-tranceiver}
+\end{itemize}
+
+%=====================================================================
+\section{Étape 1 -- Installation du système et accès réseau}
+%=====================================================================
+\subsection{Préparation des cartes SD}
+Le système a été installé sur chaque carte SD avec l'outil \emph{Raspberry Pi Imager}, en choisissant
+l'image \emph{Raspberry Pi OS (64-bit)}. Le menu de personnalisation d'Imager permet de préconfigurer,
+avant le premier démarrage :
+\begin{itemize}
+  \item un \textbf{nom de machine} (\emph{hostname}) différent pour chaque RPi, afin de les distinguer
+        sur le réseau (ici \texttt{youssef} pour le premier) ;
+  \item un compte utilisateur (\texttt{youssef}) et son mot de passe ;
+  \item la connexion au réseau Wi-Fi du laboratoire \texttt{LaboElec-Projets}, dont le serveur DHCP
+        attribue des baux d'un an : chaque RPi garde donc la même adresse IP tout au long du projet ;
+  \item l'activation du serveur \textbf{SSH}, pour piloter les RPi à distance sans écran ni clavier.
+\end{itemize}
+
+\subsection{Vérification de la connexion réseau}
+Après le démarrage, le RPi est joignable depuis le PC par son nom. Le DNS du réseau du laboratoire
+le résout en \texttt{youssef.irisib.lan}, à l'adresse \texttt{192.168.1.8}
+(figure~\ref{fig:ping}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.75\textwidth]{ping_rpi1.png}
+  \caption{Test de connectivité (\texttt{ping}) vers le premier Raspberry Pi : 0\,\% de pertes.}
+  \label{fig:ping}
+\end{figure}
+
+\subsection{Accès SSH par clé}
+Pour éviter de saisir le mot de passe à chaque connexion, une paire de clés SSH (Ed25519) a été générée
+sur le PC. La clé publique a ensuite été copiée dans \texttt{\textasciitilde/.ssh/authorized\_keys} sur le RPi.
+Les machines sont déclarées dans le fichier \texttt{\textasciitilde/.ssh/config} du PC :
+
+\begin{lstlisting}
+Host rpi-youssef
+    HostName 192.168.1.8
+    User youssef
+    IdentityFile ~/.ssh/id_ed25519
+\end{lstlisting}
+
+Une simple commande \texttt{ssh rpi-youssef} suffit alors pour se connecter. Les informations du
+système obtenues sur le RPi sont les suivantes :
+
+\begin{lstlisting}
+$ cat /proc/device-tree/model
+Raspberry Pi 3 Model A Plus Rev 1.0
+$ uname -a
+Linux Youssef 6.18.50+rpt-rpi-v8 ... aarch64 GNU/Linux
+$ free -h
+Mem:   415Mi total
+\end{lstlisting}
+
+\paragraph{Difficulté rencontrée.} Nous avons d'abord essayé l'extension \emph{Remote-SSH} de VS Code.
+Elle installe un serveur VS Code complet sur la machine distante, et l'installation tournait en
+boucle. La cause est la faible mémoire du Raspberry Pi 3 A+ (512~Mo), bien en dessous de ce que
+demande ce serveur. Nous avons donc travaillé directement en ligne de commande via SSH.
+
+%=====================================================================
+\section{Étape 2 -- Récupération du projet}
+%=====================================================================
+Le projet est un \emph{fork} du dépôt officiel de Dragino. Il contient une petite application en C
+qui pilote directement le circuit radio LoRa du shield via le bus SPI. Il a été récupéré sur chaque RPi
+avec \texttt{git} :
+
+\begin{lstlisting}
+git clone https://github.com/gwendal-lv/dragino_rpi-lora-tranceiver
+\end{lstlisting}
+
+Arborescence utile du projet :
+\begin{lstlisting}
+dragino_rpi-lora-tranceiver/
+|-- README.md
+`-- dragino_lora_app/
+    |-- Makefile
+    `-- main.c        (tout le programme : registres, SPI, émission, réception)
+\end{lstlisting}
+
+%=====================================================================
+\section{Étape 3 -- Installation et compilation de \texttt{dragino\_lora\_app}}
+%=====================================================================
+\subsection{Dépendances}
+\begin{enumerate}
+  \item \textbf{Activation du bus SPI.} Le shield communique avec le Raspberry Pi par SPI. Il faut
+        donc l'activer (\texttt{raspi-config} $\rightarrow$ \emph{Interface Options}
+        $\rightarrow$ \emph{SPI}). On vérifie qu'il est actif grâce à la présence des périphériques
+        \texttt{/dev/spidev0.0} et \texttt{/dev/spidev0.1}.
+  \item \textbf{Bibliothèque WiringPi 3.10}, en version \texttt{arm64} pour l'OS 64 bits. Elle donne
+        accès aux broches GPIO (reset, interruption DIO0, sélection de puce) et au SPI :
+\begin{lstlisting}
+wget https://github.com/WiringPi/WiringPi/releases/download/3.10/wiringpi_3.10_arm64.deb
+sudo apt install ./wiringpi_3.10_arm64.deb
+\end{lstlisting}
+\end{enumerate}
+
+\subsection{Compilation}
+Le \texttt{Makefile} compile \texttt{main.c} avec \texttt{g++} et le lie à la bibliothèque WiringPi
+(\texttt{-lwiringPi}). On utilise \texttt{g++} et non \texttt{gcc} parce que le fichier inclut un
+en-tête C++ (\texttt{<string>}).
+
+\begin{lstlisting}
+$ cd dragino_rpi-lora-tranceiver/dragino_lora_app
+$ make clean && make
+g++ -c -Wall main.c
+g++ main.o  -lwiringPi -o dragino_lora_app
+\end{lstlisting}
+
+La compilation se termine sans erreur ni avertissement et produit l'exécutable
+\texttt{dragino\_lora\_app}. Le README recommande de le lancer avec \texttt{sudo}, car il accède
+directement au matériel (SPI et GPIO). En pratique, sur Raspberry Pi OS récent, l'utilisateur
+principal appartient aux groupes \texttt{spi} et \texttt{gpio}, et le programme fonctionne aussi sans
+\texttt{sudo} :
+\begin{lstlisting}
+sudo ./dragino_lora_app sender [message]   # émetteur
+sudo ./dragino_lora_app rec                # récepteur
+\end{lstlisting}
+
+%=====================================================================
+\section{Étape 4 -- Premiers tests d'émission et de réception}
+%=====================================================================
+\subsection{Mise en place}
+Les deux RPi ont été renommés pour bien les distinguer : \texttt{youssef} (192.168.1.8) sert de
+\textbf{récepteur} et \texttt{amine} (192.168.1.120) d'\textbf{émetteur}. Le renommage s'est fait
+avec \texttt{sudo hostnamectl set-hostname amine}. Les deux machines sont pilotées depuis le PC dans
+deux terminaux SSH côte à côte, l'un sur fond vert, l'autre sur fond bleu.
+
+\begin{lstlisting}
+# sur youssef (récepteur)
+./dragino_lora_app rec
+# sur amine (émetteur)
+./dragino_lora_app sender "test"
+\end{lstlisting}
+
+Au démarrage, le programme lit le registre de version du circuit radio et affiche
+\texttt{SX1276 detected}. Le shield Dragino v1.4 utilise donc un \textbf{Semtech SX1276}.
+L'émetteur annonce ensuite \texttt{Send packets at SF7 on 868.100000 Mhz} et envoie la trame
+toutes les 5~secondes.
+
+\subsection{Résultat brut et anomalie observée}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{test_tx_rx_avant_correctif.png}
+  \caption{Premier test : récepteur à gauche (\texttt{youssef}), émetteur à droite (\texttt{amine}).}
+  \label{fig:test1}
+\end{figure}
+
+Tous les paquets émis sont reçus, avec la bonne longueur (\texttt{Length: 4}). En revanche, le
+champ \texttt{Payload} affiche \texttt{test} suivi de caractères parasites
+(figure~\ref{fig:test1}).
+
+\subsection{Modification de \texttt{main.c}}
+La fonction \texttt{receive()} copie les octets lus dans la FIFO du SX1276 vers le tampon
+\texttt{message[256]}, mais n'ajoute pas le caractère de fin de chaîne \texttt{'\textbackslash 0'}.
+Lors de l'affichage avec \texttt{printf("\%s")}, la lecture déborde donc sur les restes d'un paquet
+plus long reçu auparavant. Il s'agit sans doute d'une trame d'un autre groupe ou d'un équipement
+LoRaWAN émettant sur la même fréquence. Nous avons corrigé le problème sur les deux RPi en ajoutant
+une ligne après la boucle de lecture :
+
+\begin{lstlisting}[language=C]
+for(int i = 0; i < receivedCount; i++)
+{
+    payload[i] = (char)readReg(REG_FIFO);
+}
+payload[receivedCount] = '\0';  // ajout : termine la chaine
+\end{lstlisting}
+
+Le tampon fait 256 octets et un paquet LoRa en contient au plus 255 : cet ajout ne peut donc pas
+provoquer de débordement. Le fichier d'origine a été conservé sous le nom \texttt{main.c.orig}.
+
+\subsection{Résultat après correction}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{test_tx_rx_apres_correctif.png}
+  \caption{Test après correction de \texttt{main.c} : le payload \texttt{test} s'affiche
+  proprement. On remarque aussi la réception d'une trame étrangère de 22~octets.}
+  \label{fig:test2}
+\end{figure}
+
+Après recompilation, chaque paquet reçu affiche exactement \texttt{Payload: test}
+(figure~\ref{fig:test2}).
+
+\paragraph{Réception d'une trame étrangère.} Pendant ce test, le récepteur a aussi capté un paquet
+qui ne venait pas de notre émetteur :
+\begin{lstlisting}
+Packet RSSI: -86, RSSI: -103, SNR: 9, Length: 22
+Payload: @...(octets binaires illisibles)
+\end{lstlisting}
+Plusieurs éléments montrent qu'il s'agit d'un autre émetteur :
+\begin{itemize}
+  \item sa longueur est de 22~octets, alors que notre message en fait 4 ;
+  \item sa puissance reçue est bien plus faible ($-86$~dBm contre $-12$~dBm environ pour notre
+        émetteur), ce qui indique une source plus éloignée ;
+  \item son contenu est binaire, et non du texte.
+\end{itemize}
+Comme nous le montrons à la section~\ref{sec:bug-sf}, le programme d'origine fonctionne en réalité
+avec les réglages par défaut du SX1276 (SF7, 125~kHz, \emph{sync word} \texttt{0x12}). Tout
+émetteur à portée qui utilise ces réglages courants sur 868,1~MHz est donc reçu. Ce peut être un
+autre groupe du laboratoire avec le même programme, ou un autre équipement LoRa. Cela illustre deux
+points :
+\begin{enumerate}
+  \item la bande ISM 868~MHz est \textbf{partagée} : n'importe quel équipement peut y émettre, d'où
+        les règles d'accès au canal (\emph{duty cycle}, voir section suivante) ;
+  \item LoRa seul n'offre \textbf{aucune sécurité ni adressage}. C'est le rôle de la couche
+        LoRaWAN (adresses, chiffrement, authentification). Dans nos mesures, il faudra donc
+        \textbf{filtrer les paquets} sur leur contenu pour ne compter que les nôtres.
+\end{enumerate}
+
+\subsection{Ajout de la numérotation des paquets}
+Pour mesurer précisément le taux de perte pendant l'étude expérimentale, nous avons modifié le
+programme sur les deux RPi :
+\begin{itemize}
+  \item \textbf{émetteur} : chaque trame est envoyée sous la forme \texttt{message\#numéro}
+        (\texttt{YA\#1}, \texttt{YA\#2}, \ldots) grâce à un compteur \texttt{txSeq} ;
+  \item \textbf{récepteur} : il extrait le numéro après le dernier \texttt{\#} et le compare au
+        précédent. Un saut de numéro signale des paquets perdus ; il compte aussi les erreurs CRC et
+        affiche un bilan après chaque paquet. Les trames sans numéro (autres émetteurs) sont
+        ignorées dans les statistiques ;
+  \item la sortie standard passe en mode \og ligne par ligne\fg{} (\texttt{setvbuf}), pour que les
+        mesures soient écrites immédiatement dans un fichier avec \texttt{| tee}.
+\end{itemize}
+
+\begin{lstlisting}[language=C]
+// emetteur
+snprintf(trame, sizeof(trame), "%s#%lu", (char *)hello, ++txSeq);
+txlora((byte *)trame, strlen(trame));
+
+// recepteur
+char *diese = strrchr(message, '#');
+long seq = strtol(diese + 1, NULL, 10);
+if (lastSeq >= 0 && seq > lastSeq + 1)
+    nbPerdus += seq - lastSeq - 1;     // paquets manquants
+\end{lstlisting}
+
+Exemple de sortie obtenue :
+\begin{lstlisting}
+Packet RSSI: -25, RSSI: -100, SNR: 9, Length: 4
+Payload: YA#2
+Bilan : paquet #2 | recus 2/2 | perdus 0 (0.0 %) | CRC err 0
+
+Packet RSSI: -60, RSSI: -98, SNR: 9, Length: 31
+Payload:  SF 10 ascenseur en bas cafeter
+(trame etrangere ignoree, total 1)
+\end{lstlisting}
+La seconde trame provient visiblement d'un autre groupe en pleine expérience. Elle est bien
+exclue des statistiques.
+
+\subsection{Interprétation des grandeurs affichées}
+Pour chaque paquet, le récepteur affiche :
+\begin{itemize}
+  \item \textbf{Packet RSSI} : puissance du paquet reçu, en dBm, calculée par
+        $P = \text{RegPktRssiValue} - 157$ (bande haute fréquence du SX1276). Elle varie ici de
+        $-8$ à $-32$~dBm : le signal est très fort, puisque les deux cartes sont à quelques
+        centimètres l'une de l'autre.
+  \item \textbf{RSSI} : niveau mesuré sur le canal au moment de la lecture, ici le bruit de fond,
+        autour de $-100$ à $-104$~dBm.
+  \item \textbf{SNR} : rapport signal sur bruit du paquet, ici 8 à 9~dB.
+  \item \textbf{Length} : nombre d'octets utiles reçus.
+\end{itemize}
+La liaison fonctionne donc correctement, avec une marge très confortable à courte distance.
+
+%=====================================================================
+\section{Étape 5 -- Paramètres de la modulation LoRa}
+%=====================================================================
+\subsection{Paramètres disponibles dans \texttt{main.c}}
+Le bloc \og \emph{Configure these values!}\fg{} de \texttt{main.c} expose quelques paramètres. Les
+autres sont fixés en dur dans \texttt{SetupLoRa()} et \texttt{main()}, sous forme de valeurs écrites
+directement dans les registres du SX1276 :
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Paramètre & Valeur & Où / comment \\
+\midrule
+Broches (wiringPi) & \texttt{ssPin=6}, \texttt{dio0=7}, \texttt{RST=0} & variables globales \\
+\textbf{Facteur d'étalement} & \textbf{SF7} (SF7 à SF12) & \texttt{sf\_t sf = SF7;} \\
+\textbf{Fréquence centrale} & \textbf{868,1~MHz} & \texttt{uint32\_t freq = 868100000;} \\
+Message par défaut & \texttt{"HELLO"} (32 octets max.) & \texttt{byte hello[32]}, ou argument \\
+Bande passante (BW) & 125~kHz & \texttt{RegModemConfig1 = 0x72} \\
+Taux de codage (CR) & 4/5 & \texttt{RegModemConfig1 = 0x72} \\
+En-tête & explicite & \texttt{RegModemConfig1 = 0x72} \\
+CRC & activé & \texttt{RegModemConfig2 = (sf<<4)|0x04} \\
+Optimisation bas débit (LDRO) & activée en SF11 et SF12 & \texttt{RegModemConfig3 = 0x0C} \\
+\emph{Sync word} & \texttt{0x34} (LoRaWAN public) & \texttt{RegSyncWord} \\
+Préambule & 8 symboles (défaut de la puce) & non modifié \\
+Puissance d'émission & $\approx +17$~dBm & \texttt{configPower(23)}, plafonnée \\
+Gain de réception (LNA) & maximal & \texttt{RegLna = 0x23} \\
+Période d'émission & 5~s & \texttt{delay(5000)} \\
+Horloge SPI & 500~kHz & \texttt{wiringPiSPISetup} \\
+\bottomrule
+\end{tabular}
+\caption{Paramètres de la liaison LoRa dans \texttt{main.c} (après correction).}
+\label{tab:params}
+\end{table}
+
+\paragraph{Remarque sur la puissance.} La fonction \texttt{configPower(23)} plafonne la valeur à 15
+pour le SX1276 et sélectionne la sortie \emph{PA\_BOOST}
+(\texttt{RegPaConfig = 0x8F}). Cela donne $P_{out} = 17 - (15 - 15) = +17$~dBm, soit environ
+50~mW. C'est au-dessus de la limite européenne de 25~mW (+14~dBm) PAR sur la sous-bande
+868,0--868,6~MHz (section~\ref{sec:freq}). Pour un usage réel, il faudrait réduire cette valeur.
+
+\subsection{Vérification sur la puce : le SF choisi était ignoré}
+\label{sec:bug-sf}
+Pour vérifier que les paramètres de \texttt{main.c} sont bien appliqués, nous avons écrit un petit
+outil de diagnostic (\texttt{regdump.c}). Il réutilise les fonctions de \texttt{main.c}, puis relit
+par SPI les registres de configuration du SX1276.
+
+\paragraph{Constat.} Sur le SX1276, les registres d'adresse \texttt{0x0D} à \texttt{0x3F} n'ont pas
+la même signification en mode FSK et en mode LoRa. Le bit \emph{LongRangeMode} de
+\texttt{RegOpMode} choisit le mode, et il ne peut être modifié qu'en mode \emph{Sleep}. Or la
+fonction \texttt{SetupLoRa()} écrit le SF, le CRC et le \emph{sync word} alors que la puce, tout
+juste réinitialisée, est encore en mode FSK. Le passage en LoRa (\texttt{opmodeLora()}) n'a lieu
+qu'ensuite, dans \texttt{main()}. Les écritures tombent donc dans les registres FSK, et le modem
+LoRa garde ses valeurs par défaut :
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Registre (mode LoRa) & SF demandé & Code d'origine & Code corrigé \\
+\midrule
+\texttt{RegModemConfig2} (SF, CRC) & SF7  & \texttt{0x70} (SF7, CRC désactivé) & \texttt{0x74} (SF7, CRC activé) \\
+\texttt{RegModemConfig2} (SF, CRC) & SF9  & \texttt{0x70} (SF7 !)              & \texttt{0x94} (SF9, CRC activé) \\
+\texttt{RegModemConfig2} (SF, CRC) & SF12 & \texttt{0x70} (SF7 !)              & \texttt{0xC4} (SF12, CRC activé) \\
+\texttt{RegModemConfig3} (LDRO)    & SF12 & \texttt{0x04}                      & \texttt{0x0C} \\
+\texttt{RegSyncWord}               & --   & \texttt{0x12} (privé)              & \texttt{0x34} (public) \\
+\texttt{RegFrf} (fréquence)        & --   & \texttt{0xD90666}                  & \texttt{0xD90666} \\
+\bottomrule
+\end{tabular}
+\caption{Registres relus sur le SX1276 avant et après correction.}
+\end{table}
+
+Avec le code d'origine, le programme \textbf{affiche} \og SF12\fg{}, mais la puce émet en
+\textbf{SF7}, sans CRC. Seule la fréquence est correcte, parce que les registres \texttt{RegFrf}
+sont communs aux deux modes.
+
+\paragraph{Correction.} Il suffit de passer en mode LoRa juste après la mise en veille, au début de
+\texttt{SetupLoRa()} :
+\begin{lstlisting}[language=C]
+opmode(OPMODE_SLEEP);
+opmodeLora();   // correctif : passer en mode LoRa AVANT de configurer les registres LoRa
+\end{lstlisting}
+Cette correction est indispensable pour l'étude de l'influence du SF : sans elle, toutes les
+mesures auraient été faites en SF7, quelle que soit la valeur choisie.
+\subsection{Fréquence centrale et bandes autorisées}
+\label{sec:freq}
+\paragraph{Fréquence centrale.} La fréquence centrale (porteuse) est
+$f_c = \SI{868.1}{\mega\hertz}$. Le SX1276 la reçoit sous forme d'un mot de 24~bits
+$\text{FRF}$, à partir de son quartz de 32~MHz :
+\[
+  \text{FRF} = \frac{f_c \cdot 2^{19}}{F_{\text{XOSC}}}
+             = \frac{868\,100\,000 \times 2^{19}}{32\,000\,000}
+             = 14\,222\,950 = \texttt{0xD90666},
+\]
+soit un pas de synthèse de $F_{\text{XOSC}}/2^{19} \approx \SI{61}{\hertz}$. Nous avons relu cette
+valeur dans la puce (tableau de la section~\ref{sec:bug-sf}). La fréquence ne dépend pas du SF :
+elle reste fixe quelle que soit la configuration. Le signal occupe un canal de largeur
+$\text{BW} = \SI{125}{\kilo\hertz}$ centré sur $f_c$, de 868,0375 à 868,1625~MHz.
+
+\paragraph{Bandes utilisées par LoRa dans le monde.} LoRa fonctionne dans des bandes ISM/SRD
+\og libres\fg{}, c'est-à-dire utilisables sans licence mais soumises à des règles de puissance et
+d'occupation du canal. Elles diffèrent selon les régions (plans régionaux de la LoRa Alliance) :
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Région & Bande & Plan LoRaWAN \\
+\midrule
+Europe            & 863--870~MHz (et 433~MHz)     & EU868 (EU433) \\
+États-Unis, Canada & 902--928~MHz                 & US915 \\
+Australie         & 915--928~MHz                  & AU915 \\
+Chine             & 470--510~MHz (et 779--787~MHz) & CN470 (CN779) \\
+Inde              & 865--867~MHz                  & IN865 \\
+Corée du Sud      & 920--923~MHz                  & KR920 \\
+Asie (divers)     & 920--925~MHz                  & AS923 \\
+Russie            & 864--870~MHz                  & RU864 \\
+\bottomrule
+\end{tabular}
+\caption{Principales bandes de fréquences utilisées par LoRa.}
+\end{table}
+
+\paragraph{Règles en Europe.} En Europe, la bande 863--870~MHz est encadrée par la norme ETSI
+EN~300~220 et la recommandation ERC 70-03. La sous-bande qui contient 868,1~MHz
+(868,0--868,6~MHz) impose :
+\begin{itemize}
+  \item une puissance apparente rayonnée maximale de \textbf{25~mW} (+14~dBm) ;
+  \item un \textbf{\emph{duty cycle}} de \textbf{1\,\%} : un émetteur ne peut occuper le canal que
+        1\,\% du temps, soit 36~s par heure. Après une trame de durée $T_{\text{air}}$, il doit se
+        taire pendant au moins $99\,T_{\text{air}}$.
+\end{itemize}
+Les trois canaux 868,1, 868,3 et 868,5~MHz sont les canaux par défaut obligatoires de LoRaWAN en
+Europe.
+
+\paragraph{Pourquoi le sub-GHz ?} À 868~MHz, la longueur d'onde vaut
+$\lambda = c/f \approx \SI{34.5}{\centi\metre}$ : une antenne quart d'onde mesure environ 8,6~cm.
+Les ondes sous le GHz sont moins atténuées en espace libre (l'affaiblissement croît en $20\log f$)
+et traversent mieux les obstacles que celles de la bande 2,4~GHz du Wi-Fi. Elles conviennent donc à
+des liaisons longue portée et basse consommation.
+
+\subsection{La modulation LoRa : le \emph{Chirp Spread Spectrum}}
+LoRa utilise une modulation à étalement de spectre par \emph{chirps} (CSS, \emph{Chirp Spread
+Spectrum}). Un \emph{chirp} est un signal dont la fréquence instantanée \textbf{glisse
+linéairement} sur toute la bande BW pendant la durée d'un symbole $T_s$. Un \emph{up-chirp} monte
+de $f_c - \text{BW}/2$ à $f_c + \text{BW}/2$ ; un \emph{down-chirp} descend
+(figure~\ref{fig:chirp}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=2.6cm,y=1.6cm,>=Stealth]
+  \draw[->] (0,0) -- (3.0,0) node[right]{$t$};
+  \draw[->] (0,0) -- (0,1.25) node[above]{$f$};
+  \draw[dashed,gray] (0,1) -- (2.6,1);
+  \draw[dashed,gray] (0,0.5) -- (2.6,0.5);
+  \node[left,font=\footnotesize] at (0,1)   {$f_c+\frac{\text{BW}}{2}$};
+  \node[left,font=\footnotesize] at (0,0.5) {$f_c = 868{,}1$ MHz};
+  \node[left,font=\footnotesize] at (0,0.0) {$f_c-\frac{\text{BW}}{2}$};
+  \draw[blue,very thick] (0.1,0) -- (1.1,1);
+  \draw[red,very thick] (1.5,1) -- (2.5,0);
+  \node[blue,font=\small] at (0.6,1.15) {up-chirp};
+  \node[red,font=\small] at (2.0,1.15) {down-chirp};
+  \draw[<->] (0.1,-0.15) -- (1.1,-0.15) node[midway,below,font=\footnotesize]{$T_s = 2^{SF}/\text{BW}$};
+\end{tikzpicture}
+\caption{Up-chirp et down-chirp : la fréquence glisse linéairement sur la bande de 125~kHz centrée
+sur la porteuse.}
+\label{fig:chirp}
+\end{figure}
+
+\paragraph{Structure d'une trame.} Une trame LoRa enchaîne plusieurs types de chirps
+(figure~\ref{fig:trame}) :
+\begin{enumerate}
+  \item le \textbf{préambule} : 8 up-chirps identiques. Le récepteur détecte une trame et se
+        synchronise ;
+  \item le \textbf{\emph{sync word}} : 2 up-chirps décalés, qui identifient le réseau
+        (\texttt{0x12} privé, \texttt{0x34} LoRaWAN public). Les trames d'un autre \emph{sync word}
+        sont ignorées ;
+  \item le \textbf{SFD} (\emph{Start Frame Delimiter}) : 2,25 \textbf{down-chirps}. Ce changement de
+        sens marque le début des données. Un décalage en temps et un décalage en fréquence ont le
+        même effet sur un up-chirp, mais des effets opposés sur un down-chirp : le récepteur peut
+        donc corriger séparément l'instant de début et l'écart de fréquence entre les quartz des
+        deux puces ;
+  \item les \textbf{données} : en-tête, \emph{payload} et CRC, codés par des up-chirps
+        \emph{décalés}.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.68cm,y=1.3cm]
+  \draw[->] (0,0) -- (21,0) node[right]{$t$};
+  \draw[->] (0,0) -- (0,1.2) node[above]{$f$};
+  % preambule
+  \foreach \i in {0,...,7} \draw[blue,thick] (\i,0) -- (\i+1,1);
+  % sync word
+  \foreach \i/\s in {8/0.25,9/0.5} {
+    \draw[orange,thick] (\i,\s) -- (\i+1-\s,1);
+    \draw[orange,densely dotted] (\i+1-\s,1) -- (\i+1-\s,0);
+    \draw[orange,thick] (\i+1-\s,0) -- (\i+1,\s);
+  }
+  % SFD : 2,25 down-chirps
+  \foreach \i in {10,11} \draw[red,thick] (\i,1) -- (\i+1,0);
+  \draw[red,thick] (12,1) -- (12.25,0.75);
+  % donnees
+  \foreach \i/\s in {12.25/0.7,13.25/0.15,14.25/0.45,15.25/0.9,16.25/0.3,17.25/0.6,18.25/0.05,19.25/0.8} {
+    \draw[green!50!black,thick] (\i,\s) -- (\i+1-\s,1);
+    \draw[green!50!black,densely dotted] (\i+1-\s,1) -- (\i+1-\s,0);
+    \draw[green!50!black,thick] (\i+1-\s,0) -- (\i+1,\s);
+  }
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (0,-0.08) -- (8,-0.08)
+     node[midway,below=5pt,font=\scriptsize]{préambule (8 up-chirps)};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (8,-0.08) -- (10,-0.08)
+     node[midway,below=5pt,font=\scriptsize]{sync word};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (10,-0.08) -- (12.25,-0.08)
+     node[midway,below=5pt,font=\scriptsize]{SFD};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror}] (12.25,-0.08) -- (20.25,-0.08)
+     node[midway,below=5pt,font=\scriptsize]{en-tête + payload + CRC};
+\end{tikzpicture}
+\caption{Structure (simplifiée) d'une trame LoRa dans le plan temps--fréquence.}
+\label{fig:trame}
+\end{figure}
+
+\paragraph{Codage de l'information.} Tous les chirps de données balaient la même bande. Ce qui
+change d'un symbole à l'autre, c'est la \textbf{fréquence de départ} du chirp : arrivé en haut de la
+bande, il revient en bas et termine sa montée (décalage cyclique, figure~\ref{fig:symb}). Il existe
+$2^{SF}$ positions de départ possibles, donc chaque symbole transporte \textbf{SF bits}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=2.2cm,y=1.3cm]
+  \foreach \k/\s/\lab in {0/0/0, 1/0.3/38, 2/0.75/96} {
+    \begin{scope}[xshift=\k*2.9cm]
+      \draw[->] (0,0) -- (1.15,0) node[right,font=\scriptsize]{$t$};
+      \draw[->] (0,0) -- (0,1.15) node[above,font=\scriptsize]{$f$};
+      \draw[green!50!black,very thick] (0,\s) -- (1-\s,1);
+      \draw[green!50!black,densely dotted] (1-\s,1) -- (1-\s,0);
+      \draw[green!50!black,very thick] (1-\s,0) -- (1,\s);
+      \node[font=\small] at (0.5,-0.3) {symbole \lab};
+    \end{scope}
+  }
+\end{tikzpicture}
+\caption{Trois symboles en SF7 (128 valeurs possibles) : seul le point de départ du chirp change.}
+\label{fig:symb}
+\end{figure}
+
+La durée d'un symbole et le débit utile valent :
+\[
+  T_s = \frac{2^{SF}}{\text{BW}}, \qquad
+  R_b = SF \cdot \frac{\text{BW}}{2^{SF}} \cdot \frac{4}{4+CR}
+  \quad (CR = 1 \text{ pour } 4/5).
+\]
+Par exemple, en SF7 : $R_b = 7 \times \frac{125\,000}{128} \times \frac{4}{5} \approx
+\SI{5.5}{\kilo\bit\per\second}$.
+
+\paragraph{Démodulation.} Le récepteur multiplie le signal reçu par un down-chirp de référence
+(\emph{de-chirping}). Le glissement de fréquence s'annule et il reste un ton pur, dont la fréquence
+dépend du point de départ du chirp. Une FFT de $2^{SF}$ points fait apparaître un pic à la position
+du symbole. Toute l'énergie du symbole se concentre dans ce pic : plus $T_s$ est long (grand SF),
+plus le pic ressort du bruit. C'est ce qui permet à LoRa de décoder des signaux \textbf{situés sous
+le niveau du bruit} (SNR négatif).
+
+\subsection{Le facteur d'étalement (Spreading Factor, SF)}
+Le SF fixe le nombre de \emph{chips} par symbole ($2^{SF}$) : de 128 en SF7 à 4096 en SF12. Chaque
+incrément de SF \textbf{double la durée d'un symbole}, à bande passante et fréquence inchangées.
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ccccccc}
+\toprule
+SF & $T_s$ (ms) & Débit (bit/s) & Sensibilité (dBm) & SNR min. (dB) & $T_{\text{air}}$ 4 octets (ms) & Pause 1\,\% (s) \\
+\midrule
+7  & 1,02  & 5\,469 & $-123$   & $-7{,}5$  & 31,0  & 3,1  \\
+8  & 2,05  & 3\,125 & $-126$   & $-10$     & 62,0  & 6,1  \\
+9  & 4,10  & 1\,758 & $-129$   & $-12{,}5$ & 123,9 & 12,3 \\
+10 & 8,19  & 977    & $-132$   & $-15$     & 206,8 & 20,5 \\
+11 & 16,38 & 537    & $-134{,}5$ & $-17{,}5$ & 413,7 & 41,0 \\
+12 & 32,77 & 293    & $-137$   & $-20$     & 827,4 & 81,9 \\
+\bottomrule
+\end{tabular}
+\caption{Effet du SF pour BW~=~125~kHz et CR~=~4/5. Sensibilité et SNR minimal d'après la fiche
+technique du SX1276. $T_{\text{air}}$ est calculé avec la formule de Semtech (préambule de
+8~symboles, en-tête explicite, CRC, LDRO en SF11--12). La dernière colonne donne l'attente minimale
+entre deux trames pour respecter le \emph{duty cycle} de 1\,\%.}
+\label{tab:sf}
+\end{table}
+
+\paragraph{Conséquences sur la transmission.}
+\begin{itemize}
+  \item \textbf{Portée et robustesse} : chaque SF supplémentaire gagne environ 2,5~dB de
+        sensibilité. De SF7 à SF12, le gain est de 14~dB, ce qui permet de décoder un signal
+        jusqu'à $-20$~dB sous le bruit. La portée augmente, de même que la résistance aux
+        obstacles.
+  \item \textbf{Le SF ne modifie pas la puissance reçue} : la puissance émise et la fréquence sont
+        les mêmes. Le RSSI mesuré à un endroit donné ne dépend donc pas du SF. Seule change la
+        capacité du récepteur à décoder un signal faible.
+  \item \textbf{Débit} : il est divisé par environ 2 à chaque incrément, de 5,5~kbit/s (SF7) à
+        0,3~kbit/s (SF12).
+  \item \textbf{Temps d'émission} : une même trame dure 27 fois plus longtemps en SF12 qu'en SF7
+        (827 contre 31~ms). Cela implique une consommation d'énergie plus forte, un risque de
+        collision plus élevé, et une attente plus longue imposée par le \emph{duty cycle}. Notre
+        émetteur envoie une trame toutes les 5~s : il occupe le canal 0,6\,\% du temps en SF7
+        (conforme), mais 16,5\,\% en SF12 (non conforme).
+  \item \textbf{Optimisation bas débit} : en SF11 et SF12, les symboles sont si longs que la dérive
+        des quartz devient gênante. Le mode LDRO (\emph{Low Data Rate Optimize}) est alors
+        obligatoire.
+  \item \textbf{Quasi-orthogonalité} : des trames de SF différents sur la même fréquence
+        interfèrent très peu. Un récepteur réglé sur un SF ignore les autres. C'est pourquoi
+        l'émetteur et le récepteur doivent utiliser le même SF.
+\end{itemize}
+
+Le choix du SF est donc un compromis entre \textbf{portée et robustesse} d'une part,
+\textbf{débit, énergie et occupation du canal} d'autre part. En LoRaWAN, ce compromis est réglé
+automatiquement par l'ADR (\emph{Adaptive Data Rate}), qui choisit le plus petit SF suffisant pour
+chaque capteur.
+
+%=====================================================================
+\section{Étude expérimentale}
+%=====================================================================
+\subsection{Protocole}
+% TODO
+\subsection{Effet de la distance}
+% TODO
+\subsection{Effet des obstacles}
+% TODO
+\subsection{Effet du facteur d'étalement}
+% TODO
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+% TODO
+
+\end{document}
